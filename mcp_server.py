@@ -2,6 +2,7 @@ import json
 import os
 import secrets
 import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -578,6 +579,116 @@ def delete_file(
         return f"Файл '{file_path}' успешно удалён из ветки '{branch}'."
     except Exception as err:
         return format_error(f"удаления файла '{file_path}'", err)
+
+
+@mcp.tool()
+def list_workflow_runs(
+    repo_name: str,
+    branch: str | None = None,
+    status: str | None = None,
+    limit: int = 10,
+) -> str:
+    """Возвращает список последних запусков GitHub Actions в репозитории.
+
+    Args:
+        repo_name: Полное имя репозитория (owner/repo).
+        branch: Фильтр по ветке (опционально).
+        status: Фильтр по статусу/результату: completed, action_required, cancelled,
+            failure, neutral, skipped, stale, success, timed_out, in_progress, queued.
+        limit: Количество возвращаемых запусков (1..50).
+    """
+    try:
+        gh = get_github()
+        repo = gh.get_repo(repo_name)
+        kwargs = {}
+        if branch:
+            kwargs["branch"] = branch
+        if status:
+            kwargs["status"] = status
+
+        runs = repo.get_workflow_runs(**kwargs)
+        max_items = max(1, min(limit, 50))
+        lines = []
+        for run in runs[:max_items]:
+            conclusion = run.conclusion or run.status
+            lines.append(
+                f"run_id={run.id} | [{conclusion}] {run.name} "
+                f"(ветка: {run.head_branch}, commit: {run.head_sha[:7]}, создан: {run.created_at})"
+            )
+        if not lines:
+            return f"Запуски GitHub Actions в '{repo_name}' не найдены."
+        return "\n".join(lines)
+    except Exception as err:
+        return format_error(f"получения списка workflow runs '{repo_name}'", err)
+
+
+@mcp.tool()
+def list_workflow_jobs(repo_name: str, run_id: int) -> str:
+    """Возвращает список джоб (jobs) и их шагов для указанного запуска GitHub Actions."""
+    try:
+        gh = get_github()
+        repo = gh.get_repo(repo_name)
+        run = repo.get_workflow_run(run_id)
+        jobs = list(run.jobs())
+        if not jobs:
+            return f"Для run_id={run_id} в '{repo_name}' джобы не найдены."
+
+        lines = [f"Workflow: {run.name} (статус: {run.conclusion or run.status})"]
+        for job in jobs:
+            conclusion = job.conclusion or job.status
+            lines.append(f"\n[JOB] job_id={job.id} | {job.name} — {conclusion}")
+            for step in job.steps:
+                step_status = step.conclusion or step.status
+                lines.append(f"  - шаг {step.number}: {step.name} [{step_status}]")
+        return "\n".join(lines)
+    except Exception as err:
+        return format_error(f"получения джоб для run_id={run_id}", err)
+
+
+@mcp.tool()
+def get_workflow_job_logs(
+    repo_name: str,
+    job_id: int,
+    tail_lines: int = 200,
+) -> str:
+    """Скачивает и возвращает текстовый лог выполнения конкретной джобы (job) GitHub Actions.
+
+    Args:
+        repo_name: Полное имя репозитория (owner/repo).
+        job_id: ID джобы (получается из list_workflow_jobs).
+        tail_lines: Сколько последних строк лога вернуть (по умолчанию 200, 0 — весь лог).
+    """
+    try:
+        gh = get_github()
+        repo = gh.get_repo(repo_name)
+        job = repo.get_workflow_job(job_id)
+        logs_url = job.logs_url()
+
+        token = os.getenv("GITHUB_TOKEN") or GITHUB_TOKEN
+        req = urllib.request.Request(
+            logs_url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Custom-GitHub-MCP",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw_bytes = resp.read()
+
+        text = raw_bytes.decode("utf-8", errors="replace")
+        if tail_lines > 0:
+            all_lines = text.splitlines()
+            if len(all_lines) > tail_lines:
+                omitted = len(all_lines) - tail_lines
+                text = (
+                    f"... [пропущено {omitted} начальных строк] ...\n"
+                    + "\n".join(all_lines[-tail_lines:])
+                )
+        return text if text.strip() else f"Лог для job_id={job_id} пуст."
+    except Exception as err:
+        return format_error(f"чтения логов для job_id={job_id}", err)
+
 
 
 # =====================================================================

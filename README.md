@@ -32,7 +32,7 @@ MCP-сервер (Model Context Protocol) для работы с GitHub чере
 
 - Python 3.10+
 - GitHub Personal Access Token (PAT) с правами `repo` и `read:user`
-- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/) — бинарник лежит в `tools\` (папка `tools\` исключена из git). Нужен для публичного доступа через туннель; без него сервер работает локально на `127.0.0.1:8000`.
+- [Tailscale](https://tailscale.com/) (Windows) — публичный доступ через **Tailscale Funnel** (постоянный HTTPS-адрес `https://<устройство>.<tailnet>.ts.net`). Без туннеля сервер работает локально на `127.0.0.1:8000`.
 
 ## Быстрый старт
 
@@ -52,7 +52,7 @@ pip install -r requirements.txt
 
 ```env
 GITHUB_TOKEN=github_pat_ВАШ_ТОКЕН_ЗДЕСЬ
-PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.trycloudflare.com
+PUBLIC_BASE_URL=https://legion-e.tail2b7f8c.ts.net
 ```
 
 > ⚠️ `.env` и `oauth_state.json` уже добавлены в `.gitignore` и не попадают в git.
@@ -64,20 +64,31 @@ PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.trycloudflare.com
 ```
 
 Скрипт (`start_server.ps1`):
-1. Остановит предыдущий экземпляр сервера (если был запущен) и старый cloudflared-туннель
-2. Поднимет quick-туннель cloudflared (`cloudflared tunnel --url http://127.0.0.1:8000`)
-3. Обновит `PUBLIC_BASE_URL` в `.env` значением публичного URL (например, `https://xxx.trycloudflare.com`)
+1. Остановит предыдущий экземпляр сервера (если был запущен)
+2. Возьмёт постоянный публичный URL из Tailscale (`tailscale status --json`) и включит Funnel на порт 8000 (`tailscale funnel --bg --yes 8000`)
+3. Обновит `PUBLIC_BASE_URL` в `.env` этим URL
 4. Запустит `mcp_server.py` на `127.0.0.1:8000`
 
 ### 4. Ручной запуск
 
-```bash
-cloudflared tunnel --url http://127.0.0.1:8000
+```powershell
+# Один раз: авторизация в Tailscale
+tailscale up
+# Публичный туннель на 127.0.0.1:8000 (постоянный URL)
+tailscale funnel --bg 8000
 ```
 
-Затем в `.env` укажите публичный URL (из вывода cloudflared) в `PUBLIC_BASE_URL`.
+Укажите публичный URL в `.env` (`PUBLIC_BASE_URL=https://<устройство>.<tailnet>.ts.net`).
 
 Сервер будет доступен по адресу `http://127.0.0.1:8000/mcp` (streamable-http).
+
+### 5. Остановка
+
+```bash
+.\stop.bat
+```
+
+Останавливает MCP-сервер и выключает Funnel.
 
 ## Проверка работоспособности
 
@@ -89,7 +100,7 @@ python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1
 
 Или в браузере/терминале:
 - `http://127.0.0.1:8000/health`
-- `https://ВАШ-ПУБЛИЧНЫЙ-URL/health`
+- `https://legion-e.tail2b7f8c.ts.net/health`
 
 Ожидаемый ответ:
 
@@ -107,12 +118,12 @@ python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1
 mcp/
 ├── mcp_server.py      # Основной MCP-сервер с GitHub-инструментами и OAuth-провайдером
 ├── start.bat          # Запуск (Windows): вызывает start_server.ps1
-├── start_server.ps1  # Запуск cloudflared-туннеля и MCP-сервера
+├── start_server.ps1  # Запуск Tailscale Funnel и MCP-сервера
+├── stop.bat           # Остановка MCP-сервера и Funnel
 ├── requirements.txt   # Зависимости Python
 ├── .env.example       # Шаблон переменных окружения
 ├── .env               # Переменные окружения (секреты — не в git)
 ├── oauth_state.json   # Состояние OAuth-клиентов и токенов (секрет — не в git)
-├── tools/             # Папка с бинарником cloudflared (исключена из git)
 ├── venv/              # Виртуальное окружение
 └── README.md          # Этот файл
 ```

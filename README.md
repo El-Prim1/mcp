@@ -1,7 +1,7 @@
 # Custom GitHub MCP Server
 
 MCP-сервер (Model Context Protocol) для работы с GitHub через стандартный протокол MCP.  
-Предоставляет набор инструментов: список репозиториев, веток, дерево файлов, чтение/запись/удаление файлов, создание веток и Pull Request'ов.
+Предоставляет набор инструментов: список репозиториев, веток, дерево файлов, чтение/запись/удаление файлов, создание веток и Pull Request'ов, а также запуски и задачи GitHub Actions.
 
 ## Возможности
 
@@ -12,12 +12,15 @@ MCP-сервер (Model Context Protocol) для работы с GitHub чере
 | `get_repo_tree` | Полное рекурсивное дерево файлов и папок репозитория |
 | `list_files` | Файлы и папки в указанной директории репозитория |
 | `read_file` | Содержимое текстового файла репозитория |
-| `write_file` | Создание или обновление файла с коммитом |
+| `write_file` | Создание или обновление файла в репозитории |
 | `create_branch` | Создание новой ветки от исходной |
 | `create_pull_request` | Создание Pull Request из одной ветки в другую |
-| `delete_file` | Удаление файла из репозитория с коммитом |
+| `delete_file` | Удаление файла из репозитория |
+| `list_workflow_runs` | Запуски GitHub Actions для репозитория |
+| `list_workflow_jobs` | Задачи (jobs) запусков workflows |
+| `get_workflow_job_logs` | Логи задачи workflow |
 
-Также доступен HTTP-эндпоинт `GET /health` для проверки состояния сервера и токена GitHub.
+Также доступен HTTP-эндпоинт `GET /health` (без авторизации) для проверки состояния сервера и токена GitHub.
 
 ## Стек технологий
 
@@ -29,7 +32,7 @@ MCP-сервер (Model Context Protocol) для работы с GitHub чере
 
 - Python 3.10+
 - GitHub Personal Access Token (PAT) с правами `repo` и `read:user`
-- [ngrok](https://ngrok.com/) (опционально, для публичного доступа через туннель)
+- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/) — бинарник лежит в `tools\` (папка `tools\` исключена из git). Нужен для публичного доступа через туннель; без него сервер работает локально на `127.0.0.1:8000`.
 
 ## Быстрый старт
 
@@ -49,7 +52,7 @@ pip install -r requirements.txt
 
 ```env
 GITHUB_TOKEN=github_pat_ВАШ_ТОКЕН_ЗДЕСЬ
-PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.ngrok-free.dev
+PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.trycloudflare.com
 ```
 
 > ⚠️ `.env` и `oauth_state.json` уже добавлены в `.gitignore` и не попадают в git.
@@ -60,18 +63,19 @@ PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.ngrok-free.dev
 .\start.bat
 ```
 
-Скрипт:
-1. Остановит предыдущий экземпляр сервера (если был запущен)
-2. Перезапустит ngrok-туннель на домен из `start.bat`
-3. Запустит `mcp_server.py` на `127.0.0.1:8000`
+Скрипт (`start_server.ps1`):
+1. Остановит предыдущий экземпляр сервера (если был запущен) и старый cloudflared-туннель
+2. Поднимет quick-туннель cloudflared (`cloudflared tunnel --url http://127.0.0.1:8000`)
+3. Обновит `PUBLIC_BASE_URL` в `.env` значением публичного URL (например, `https://xxx.trycloudflare.com`)
+4. Запустит `mcp_server.py` на `127.0.0.1:8000`
 
 ### 4. Ручной запуск
 
 ```bash
-set PUBLIC_BASE_URL=https://ВАШ-ДОМЕН.ngrok-free.dev
-ngrok http --domain=ВАШ-ДОМЕН.ngrok-free.dev 8000
-python mcp_server.py
+cloudflared tunnel --url http://127.0.0.1:8000
 ```
+
+Затем в `.env` укажите публичный URL (из вывода cloudflared) в `PUBLIC_BASE_URL`.
 
 Сервер будет доступен по адресу `http://127.0.0.1:8000/mcp` (streamable-http).
 
@@ -80,12 +84,12 @@ python mcp_server.py
 После запуска сервера выполните health check:
 
 ```bash
-python _check_health.py
+python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).read().decode())"
 ```
 
 Или в браузере/терминале:
 - `http://127.0.0.1:8000/health`
-- `https://ВАШ-ДОМЕН.ngrok-free.dev/health`
+- `https://ВАШ-ПУБЛИЧНЫЙ-URL/health`
 
 Ожидаемый ответ:
 
@@ -102,13 +106,14 @@ python _check_health.py
 ```
 mcp/
 ├── mcp_server.py      # Основной MCP-сервер с GitHub-инструментами и OAuth-провайдером
+├── start.bat          # Запуск (Windows): вызывает start_server.ps1
+├── start_server.ps1  # Запуск cloudflared-туннеля и MCP-сервера
 ├── requirements.txt   # Зависимости Python
-├── start.bat          # Скрипт запуска (Windows): ngrok + сервер
-├── _check_health.py   # Скрипт проверки здоровья сервера
-├── _h.py              # Упрощённый health-check (локальный)
+├── .env.example       # Шаблон переменных окружения
 ├── .env               # Переменные окружения (секреты — не в git)
 ├── oauth_state.json   # Состояние OAuth-клиентов и токенов (секрет — не в git)
-├── .gitignore         # Исключения из git
+├── tools/             # Папка с бинарником cloudflared (исключена из git)
+├── venv/              # Виртуальное окружение
 └── README.md          # Этот файл
 ```
 
@@ -117,13 +122,13 @@ mcp/
 | Переменная | Описание | Пример |
 |---|---|---|
 | `GITHUB_TOKEN` | GitHub Personal Access Token | `github_pat_11BC...` |
-| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (для OAuth и transport security) | `https://tracing-employee-fiddle.ngrok-free.dev` |
+| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (для OAuth и transport security) | `https://xxx.trycloudflare.com` |
 
 ## Безопасность
 
 - Никогда не коммитьте `.env` и `oauth_state.json` — они содержат секреты и уже добавлены в `.gitignore`.
-- Используйте GitHub PAT с минимально необходимыми правами (`repo`, `read:user`).
-- Токены OAuth хранятся локально в `oauth_state.json` в зашифрованном/текстовом виде — ограничьте доступ к файлу.
+- Используйте GitHub PAT с минимально необходимыми правами (`repo` и `read:user`).
+- Токены OAuth хранятся в `oauth_state.json` — ограничьте доступ к файлу.
 
 ## Лицензия
 

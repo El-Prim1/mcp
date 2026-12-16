@@ -44,7 +44,6 @@ GEMINI_REDIRECT_URI = AnyHttpUrl(
     "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-5f466e315a4be57cafcf318f"
 )
 GOOGLE_REDIRECT_URI = AnyHttpUrl("https://google.com")
-STANDARD_REDIRECT_URIS = [str(GEMINI_REDIRECT_URI), str(GOOGLE_REDIRECT_URI)]
 
 # Домен туннеля (ngrok и т.п.) для TransportSecuritySettings.
 _tunnel_host = urlparse(PUBLIC_BASE_URL).hostname or ""
@@ -80,17 +79,6 @@ def _token_is_placeholder(token: str | None) -> bool:
 # =====================================================================
 # OAUTH-ПРОВАЙДЕР ДЛЯ КЛИЕНТА GEMINI (authorization_code + refresh_token)
 # =====================================================================
-def _ensure_redirect_uris(client_info: OAuthClientInformationFull) -> OAuthClientInformationFull:
-    """Гарантирует наличие стандартных разрешённых redirect_uris в регистрации клиента."""
-    existing = list(client_info.redirect_uris or [])
-    existing_strs = {str(u) for u in existing}
-    for uri_str in STANDARD_REDIRECT_URIS:
-        if uri_str not in existing_strs:
-            existing.append(AnyHttpUrl(uri_str))
-            existing_strs.add(uri_str)
-    client_info.redirect_uris = existing
-    return client_info
-
 
 class SimpleGeminiOAuthProvider(
     OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]
@@ -184,7 +172,12 @@ class SimpleGeminiOAuthProvider(
             )
             self._save()
         else:
-            _ensure_redirect_uris(self.clients[client_id])
+            info = self.clients[client_id]
+            if (info.client_name or "").strip().lower() == "google" and info.token_endpoint_auth_method != "none":
+                info.token_endpoint_auth_method = "none"
+                info.client_secret = None
+                info.client_secret_expires_at = None
+                self._save()
         print(
             f"[OAuth get_client] client_id={client_id} "
             f"redirect_uris={[str(u) for u in (self.clients[client_id].redirect_uris or [])]}"
@@ -192,12 +185,19 @@ class SimpleGeminiOAuthProvider(
         return self.clients[client_id]
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        updated = _ensure_redirect_uris(client_info)
-        self.clients[updated.client_id or secrets.token_urlsafe(16)] = updated
+        # Gemini (client_name "Google") регистрирует публичного клиента (RFC 7591 public client):
+        # SDK по умолчанию превращает отсутствие token_endpoint_auth_method в client_secret_post
+        # и выдаёт client_secret — из-за этого Gemini может отклонить регистрацию.
+        if (client_info.client_name or "").strip().lower() == "google":
+            client_info.token_endpoint_auth_method = "none"
+            client_info.client_secret = None
+            client_info.client_secret_expires_at = None
+        self.clients[client_info.client_id or secrets.token_urlsafe(16)] = client_info
         self._save()
         print(
-            f"[OAuth register_client] client_id={updated.client_id} "
-            f"redirect_uris={[str(u) for u in (updated.redirect_uris or [])]}"
+            f"[OAuth register_client] client_id={client_info.client_id} "
+            f"auth_method={client_info.token_endpoint_auth_method} "
+            f"redirect_uris={[str(u) for u in (client_info.redirect_uris or [])]}"
         )
 
     async def authorize(

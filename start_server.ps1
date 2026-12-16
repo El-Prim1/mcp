@@ -61,8 +61,11 @@ if (-not ($new | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' })) {
 }
 [System.IO.File]::WriteAllText($envFile, (($new -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
-# 5) Start the MCP server
-Start-Process -FilePath $py -ArgumentList "mcp_server.py" -WorkingDirectory $root -WindowStyle Hidden
+# 5) Start the MCP server (with logs for diagnostics)
+New-Item -ItemType Directory -Force -Path (Join-Path $root "tools") | Out-Null
+$outLog = Join-Path $root "tools\server.out.log"
+$errLog = Join-Path $root "tools\server.err.log"
+Start-Process -FilePath $py -ArgumentList "mcp_server.py" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 
 # 6) Wait for the local health endpoint to return 200
 $ok = $false

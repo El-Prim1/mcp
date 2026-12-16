@@ -730,7 +730,6 @@ if __name__ == "__main__":
         host="127.0.0.1",
         port=8000,
         streamable_http_path="/mcp",
-        stateless_http=True,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=allowed_hosts,

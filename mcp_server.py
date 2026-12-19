@@ -4,10 +4,10 @@ import secrets
 import time
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, AnyUrl
 
 from github import Github, GithubException, Auth
 from mcp.server.mcpserver import MCPServer
@@ -44,6 +44,25 @@ GEMINI_REDIRECT_URI = AnyHttpUrl(
     "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-5f466e315a4be57cafcf318f"
 )
 GOOGLE_REDIRECT_URI = AnyHttpUrl("https://google.com")
+
+
+def _normalize_redirect_uri(uri: AnyUrl) -> AnyUrl:
+    """Добавляет завершающий '/' к URL с пустым путём.
+
+    SDK разбирает redirect_uri из запроса /authorize с завершающим '/' (https://google.com/),
+    а клиент может зарегистрировать его без '/' (https://google.com). Из-за этого
+    проверка redirect_uri падала с ошибкой «not registered for client».
+    """
+    text = str(uri)
+    parts = urlsplit(text)
+    if parts.scheme and parts.netloc and parts.path == "":
+        text = urlunsplit(parts._replace(path="/"))
+    return AnyUrl(text)
+
+
+def _normalize_client_redirect_uris(info: OAuthClientInformationFull) -> None:
+    if info.redirect_uris:
+        info.redirect_uris = [_normalize_redirect_uri(u) for u in info.redirect_uris]
 
 # Домен туннеля (ngrok и т.п.) для TransportSecuritySettings.
 _tunnel_host = urlparse(PUBLIC_BASE_URL).hostname or ""
@@ -131,6 +150,10 @@ class SimpleGeminiOAuthProvider(
             print(f"[OAuth state] не удалось разобрать {OAUTH_STATE_FILE.name}: {exc}")
             return
 
+        # Нормализуем redirect_uri старых клиентов, сохранённых без завершающего '/'.
+        for info in self.clients.values():
+            _normalize_client_redirect_uris(info)
+
         print(
             f"[OAuth state] загружено: клиентов={len(self.clients)}, "
             f"access-токенов={len(self.tokens)}, refresh-токенов={len(self.refresh_tokens)}"
@@ -173,6 +196,7 @@ class SimpleGeminiOAuthProvider(
             self._save()
         else:
             info = self.clients[client_id]
+            _normalize_client_redirect_uris(info)
             if (info.client_name or "").strip().lower() == "google" and info.token_endpoint_auth_method != "none":
                 info.token_endpoint_auth_method = "none"
                 info.client_secret = None
@@ -192,6 +216,7 @@ class SimpleGeminiOAuthProvider(
             client_info.token_endpoint_auth_method = "none"
             client_info.client_secret = None
             client_info.client_secret_expires_at = None
+        _normalize_client_redirect_uris(client_info)
         self.clients[client_info.client_id or secrets.token_urlsafe(16)] = client_info
         self._save()
         print(

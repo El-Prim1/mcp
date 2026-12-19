@@ -670,6 +670,40 @@ def list_workflow_jobs(repo_name: str, run_id: int) -> str:
         return format_error(f"получения джоб для run_id={run_id}", err)
 
 
+class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """Убирает Authorization при редиректе на другой хост (GitHub -> storage).
+
+    GitHub отвечает 302 на подписанный URL хранилища. Если отправить туда
+    заголовок Authorization, хранилище возвращает 401.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            old_host = urlsplit(req.full_url).netloc.lower()
+            new_host = urlsplit(new_req.full_url).netloc.lower()
+            if old_host != new_host:
+                for store in (new_req.headers, new_req.unredirected_hdrs):
+                    for key in list(store):
+                        if key.lower() in ("authorization", "accept", "user-agent"):
+                            store.pop(key, None)
+        return new_req
+
+
+def _download_job_logs(logs_url: str, token: str) -> bytes:
+    req = urllib.request.Request(
+        logs_url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Custom-GitHub-MCP",
+        },
+    )
+    opener = urllib.request.build_opener(_StripAuthOnRedirect)
+    with opener.open(req, timeout=30) as resp:
+        return resp.read()
+
+
 @mcp.tool()
 def get_workflow_job_logs(
     repo_name: str,
@@ -690,16 +724,12 @@ def get_workflow_job_logs(
         logs_url = job.logs_url()
 
         token = os.getenv("GITHUB_TOKEN") or GITHUB_TOKEN
-        req = urllib.request.Request(
-            logs_url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "Custom-GitHub-MCP",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw_bytes = resp.read()
+        if not token or _token_is_placeholder(token):
+            raise ValueError(
+                "Не задан GITHUB_TOKEN (или задан плейсхолдер). "
+                "Укажите реальный токен в .env или переменной окружения GITHUB_TOKEN."
+            )
+        raw_bytes = _download_job_logs(logs_url, token)
 
         text = raw_bytes.decode("utf-8", errors="replace")
         if tail_lines > 0:

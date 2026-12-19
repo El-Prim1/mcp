@@ -1,7 +1,9 @@
+import gzip
 import json
 import os
 import secrets
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
@@ -534,9 +536,10 @@ def write_file(
         except GithubException as gh_err:
             if gh_err.status == 404:
                 repo.create_file(
-                    path=file_path,
+                    path=existing.path,
                     message=commit_message,
                     content=content,
+                    sha=existing.sha,
                     branch=branch,
                 )
                 return f"Новый файл '{file_path}' успешно создан в ветке '{branch}'."
@@ -670,38 +673,68 @@ def list_workflow_jobs(repo_name: str, run_id: int) -> str:
         return format_error(f"получения джоб для run_id={run_id}", err)
 
 
-class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
-    """Убирает Authorization при редиректе на другой хост (GitHub -> storage).
-
-    GitHub отвечает 302 на подписанный URL хранилища. Если отправить туда
-    заголовок Authorization, хранилище возвращает 401.
-    """
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Запрещает автоматический переход по редиректу (чтобы вручную убрать токен)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            old_host = urlsplit(req.full_url).netloc.lower()
-            new_host = urlsplit(new_req.full_url).netloc.lower()
-            if old_host != new_host:
-                for store in (new_req.headers, new_req.unredirected_hdrs):
-                    for key in list(store):
-                        if key.lower() in ("authorization", "accept", "user-agent"):
-                            store.pop(key, None)
-        return new_req
+        return None
+
+
+def _read_http_body(resp) -> bytes:  # type: ignore[no-untyped-def]
+    data = resp.read()
+    if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+        data = gzip.decompress(data)
+    return data
 
 
 def _download_job_logs(logs_url: str, token: str) -> bytes:
+    """Скачивает лог джобы в два шага.
+
+    GitHub на endpoint логов отвечает 302 на подписанный URL хранилища (Azure Blob).
+    Если отправить в хранилище заголовок Authorization от GitHub, оно отвечает 401.
+    Поэтому шаг 1: просим ссылку с токеном и НЕ идём по редиректу автоматически.
+    Шаг 2: скачиваем лог по Location уже без заголовка Authorization.
+    """
     req = urllib.request.Request(
         logs_url,
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "Custom-GitHub-MCP",
         },
     )
-    opener = urllib.request.build_opener(_StripAuthOnRedirect)
-    with opener.open(req, timeout=30) as resp:
-        return resp.read()
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=30) as resp:
+            return _read_http_body(resp)
+    except urllib.error.HTTPError as err:
+        if err.code not in (301, 302, 303, 307, 308):
+            detail = err.read(500).decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"GitHub API ({urlsplit(logs_url).netloc}) вернул HTTP {err.code}"
+                + (f": {detail}" if detail else "")
+            ) from err
+        location = err.headers.get("Location")
+        err.close()
+        if not location:
+            raise RuntimeError(
+                f"GitHub API вернул HTTP {err.code} без заголовка Location"
+            ) from err
+
+    blob_req = urllib.request.Request(
+        location,
+        headers={"User-Agent": "Custom-GitHub-MCP"},
+    )
+    try:
+        with urllib.request.urlopen(blob_req, timeout=60) as resp:
+            return _read_http_body(resp)
+    except urllib.error.HTTPError as err:
+        detail = err.read(500).decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"Хранилище логов ({urlsplit(location).netloc}) вернуло HTTP {err.code}"
+            + (f": {detail}" if detail else "")
+        ) from err
 
 
 @mcp.tool()

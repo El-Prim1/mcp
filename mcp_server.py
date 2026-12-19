@@ -536,10 +536,9 @@ def write_file(
         except GithubException as gh_err:
             if gh_err.status == 404:
                 repo.create_file(
-                    path=existing.path,
+                    path=file_path,
                     message=commit_message,
                     content=content,
-                    sha=existing.sha,
                     branch=branch,
                 )
                 return f"Новый файл '{file_path}' успешно создан в ветке '{branch}'."

@@ -30,10 +30,10 @@ if (-not $ngrok) {
     throw "ngrok.exe not found. Install ngrok from Microsoft Store or https://ngrok.com/download, then run: ngrok config add-authtoken <TOKEN>"
 }
 
-# 1) Static domain: -Domain parameter, NGROK_DOMAIN env var, or NGROK_DOMAIN in .env
-if (-not $Domain) { $Domain = $env:NGROK_DOMAIN }
+# 1) Static domain: -Domain parameter, PUBLIC_BASE_URL env var, or PUBLIC_BASE_URL in .env
+if (-not $Domain) { $Domain = $env:PUBLIC_BASE_URL }
 if (-not $Domain -and (Test-Path $envFile)) {
-    $line = Get-Content $envFile | Where-Object { $_ -match '^\s*NGROK_DOMAIN\s*=' } | Select-Object -Last 1
+    $line = Get-Content $envFile | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' } | Select-Object -Last 1
     if ($line) { $Domain = ($line -split '=', 2)[1] }
 }
 if ($Domain) {
@@ -42,7 +42,7 @@ if ($Domain) {
     $Domain = $Domain -replace '/.*$', ''
 }
 if (-not $Domain) {
-    throw "Static ngrok domain is not set. Add NGROK_DOMAIN=your-name.ngrok-free.app to .env. Get a free static domain at https://dashboard.ngrok.com/domains"
+    throw "Static ngrok domain is not set. Add PUBLIC_BASE_URL=https://your-name.ngrok-free.app to .env. Get a free static domain at https://dashboard.ngrok.com/domains"
 }
 
 # 2) Stop old MCP server and old ngrok instances
@@ -91,7 +91,7 @@ if (-not $url) {
 
 $tunnelUri = [uri]$url
 if ($tunnelUri.Host -ne $Domain) {
-    throw "ngrok returned '$url', but the static domain is '$Domain'. Check NGROK_DOMAIN in .env."
+    throw "ngrok returned '$url', but the static domain is '$Domain'. Check PUBLIC_BASE_URL in .env."
 }
 $url = $tunnelUri.GetLeftPart([System.UriPartial]::Authority)
 
@@ -106,7 +106,7 @@ if (-not ($new | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' })) {
 }
 [System.IO.File]::WriteAllText($envFile, (($new -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
-# 6) Check that mcp_server.py contains the job logs fix.
+# 6) Check that mcp_server.py contains the two-step log download fix.
 $serverFile = Join-Path $root "mcp_server.py"
 if (-not (Test-Path $serverFile)) { throw "mcp_server.py not found at $serverFile" }
 if (-not (Select-String -Path $serverFile -Pattern "job.url}/logs" -SimpleMatch -Quiet)) {

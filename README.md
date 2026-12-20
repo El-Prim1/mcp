@@ -32,7 +32,7 @@ MCP-сервер (Model Context Protocol) для работы с GitHub чере
 
 - Python 3.10+
 - GitHub Personal Access Token (PAT) с правами `repo` и `read:user`
-- [Tailscale](https://tailscale.com/) (Windows) — публичный доступ через **Tailscale Funnel** (постоянный HTTPS-адрес `https://<устройство>.<tailnet>.ts.net`). Без туннеля сервер работает локально на `127.0.0.1:8000`.
+- [ngrok](https://ngrok.com/) (Windows) — публичный доступ через туннель с постоянным HTTPS-адресом `https://<ваш-домен>.ngrok-free.app`. Без туннеля сервер работает локально на `127.0.0.1:8000`.
 
 ## Быстрый старт
 
@@ -46,49 +46,66 @@ python -m venv venv
 pip install -r requirements.txt
 ```
 
-### 2. Настройка переменных окружения
+### 2. Настройка ngrok
 
-Скопируйте `.env` (или создайте новый) и укажите свои значения:
+Установите ngrok (из Microsoft Store или с https://ngrok.com/download), затем один раз привяжите аккаунт:
+
+```powershell
+ngrok config add-authtoken <ВАШ_AUTHTOKEN>
+```
+
+Получите бесплатный постоянный домен в панели ngrok: https://dashboard.ngrok.com/domains  
+Пример домена: `your-name.ngrok-free.app`.
+
+### 3. Настройка переменных окружения
+
+Скопируйте `.env.example` в `.env` и укажите свои значения:
 
 ```env
 GITHUB_TOKEN=github_pat_ВАШ_ТОКЕН_ЗДЕСЬ
-PUBLIC_BASE_URL=https://legion-e.tail2b7f8c.ts.net
+PUBLIC_BASE_URL=https://your-name.ngrok-free.app
+NGROK_DOMAIN=your-name.ngrok-free.app
 ```
 
 > ⚠️ `.env` и `oauth_state.json` уже добавлены в `.gitignore` и не попадают в git.
 
-### 3. Запуск через start.bat (Windows)
+### 4. Запуск через start.bat (Windows)
 
 ```bash
 .\start.bat
 ```
 
 Скрипт (`start_server.ps1`):
-1. Остановит предыдущий экземпляр сервера (если был запущен)
-2. Возьмёт постоянный публичный URL из Tailscale (`tailscale status --json`) и включит Funnel на порт 8000 (`tailscale funnel --bg --yes 8000`)
-3. Обновит `PUBLIC_BASE_URL` в `.env` этим URL
-4. Запустит `mcp_server.py` на `127.0.0.1:8000`
+1. Найдёт `ngrok.exe` (в PATH, в папке проекта, в `tools\`, в `%LOCALAPPDATA%\ngrok\` или в `C:\Program Files\ngrok\`)
+2. Возьмёт постоянный домен из `NGROK_DOMAIN` в `.env` (или из параметра `-Domain`)
+3. Остановит предыдущий экземпляр сервера и ngrok (если были запущены)
+4. Запустит ngrok на порт 8000 с постоянным доменом (`ngrok http 8000 --url=<домен>`)
+5. Получит публичный URL из локального API ngrok (`http://127.0.0.1:4040/api/tunnels`) и проверит, что он совпадает с `NGROK_DOMAIN`
+6. Обновит `PUBLIC_BASE_URL` в `.env` этим URL
+7. Запустит `mcp_server.py` на `127.0.0.1:8000` и дождётся ответа `/health`
 
-### 4. Ручной запуск
+### 5. Ручной запуск
 
 ```powershell
-# Один раз: авторизация в Tailscale
-tailscale up
-# Публичный туннель на 127.0.0.1:8000 (постоянный URL)
-tailscale funnel --bg 8000
+# Один раз: привязка аккаунта ngrok
+ngrok config add-authtoken <ВАШ_AUTHTOKEN>
+# Публичный туннель на 127.0.0.1:8000 с постоянным доменом
+ngrok http 8000 --url=your-name.ngrok-free.app
+# Во втором окне — сервер
+python mcp_server.py
 ```
 
-Укажите публичный URL в `.env` (`PUBLIC_BASE_URL=https://<устройство>.<tailnet>.ts.net`).
+Укажите публичный URL в `.env` (`PUBLIC_BASE_URL=https://your-name.ngrok-free.app`).
 
 Сервер будет доступен по адресу `http://127.0.0.1:8000/mcp` (streamable-http).
 
-### 5. Остановка
+### 6. Остановка
 
 ```bash
 .\stop.bat
 ```
 
-Останавливает MCP-сервер и выключает Funnel.
+Останавливает MCP-сервер и ngrok.
 
 ## Проверка работоспособности
 
@@ -100,7 +117,7 @@ python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1
 
 Или в браузере/терминале:
 - `http://127.0.0.1:8000/health`
-- `https://legion-e.tail2b7f8c.ts.net/health`
+- `https://your-name.ngrok-free.app/health` (ваш домен из `NGROK_DOMAIN`)
 
 Ожидаемый ответ:
 
@@ -118,12 +135,13 @@ python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1
 mcp/
 ├── mcp_server.py      # Основной MCP-сервер с GitHub-инструментами и OAuth-провайдером
 ├── start.bat          # Запуск (Windows): вызывает start_server.ps1
-├── start_server.ps1  # Запуск Tailscale Funnel и MCP-сервера
-├── stop.bat           # Остановка MCP-сервера и Funnel
+├── start_server.ps1   # Запуск ngrok и MCP-сервера
+├── stop.bat           # Остановка MCP-сервера и ngrok
 ├── requirements.txt   # Зависимости Python
 ├── .env.example       # Шаблон переменных окружения
 ├── .env               # Переменные окружения (секреты — не в git)
 ├── oauth_state.json   # Состояние OAuth-клиентов и токенов (секрет — не в git)
+├── tools/             # Логи ngrok и сервера (создаётся при запуске)
 ├── venv/              # Виртуальное окружение
 └── README.md          # Этот файл
 ```
@@ -133,7 +151,8 @@ mcp/
 | Переменная | Описание | Пример |
 |---|---|---|
 | `GITHUB_TOKEN` | GitHub Personal Access Token | `github_pat_11BC...` |
-| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (для OAuth и transport security) | `https://xxx.trycloudflare.com` |
+| `NGROK_DOMAIN` | Постоянный домен ngrok (без `https://`) | `your-name.ngrok-free.app` |
+| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (для OAuth и transport security). `start_server.ps1` обновляет его автоматически | `https://your-name.ngrok-free.app` |
 
 ## Безопасность
 

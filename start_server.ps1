@@ -93,7 +93,7 @@ $tunnelUri = [uri]$url
 if ($tunnelUri.Host -ne $Domain) {
     throw "ngrok returned '$url', but the static domain is '$Domain'. Check NGROK_DOMAIN in .env."
 }
-$url = $tunnelUri.GetLeftPart([System.UriPart]::Authority)
+$url = $tunnelUri.GetLeftPart([System.UriPartial]::Authority)
 
 # 5) Update PUBLIC_BASE_URL in .env
 if (-not (Test-Path $envFile)) { Set-Content -Path $envFile -Value "" }

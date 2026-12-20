@@ -64,7 +64,6 @@ ngrok config add-authtoken <ВАШ_AUTHTOKEN>
 ```env
 GITHUB_TOKEN=github_pat_ВАШ_ТОКЕН_ЗДЕСЬ
 PUBLIC_BASE_URL=https://your-name.ngrok-free.app
-NGROK_DOMAIN=your-name.ngrok-free.app
 ```
 
 > ⚠️ `.env` и `oauth_state.json` уже добавлены в `.gitignore` и не попадают в git.
@@ -77,10 +76,10 @@ NGROK_DOMAIN=your-name.ngrok-free.app
 
 Скрипт (`start_server.ps1`):
 1. Найдёт `ngrok.exe` (в PATH, в папке проекта, в `tools\`, в `%LOCALAPPDATA%\ngrok\` или в `C:\Program Files\ngrok\`)
-2. Возьмёт постоянный домен из `NGROK_DOMAIN` в `.env` (или из параметра `-Domain`)
+2. Возьмёт постоянный домен из `PUBLIC_BASE_URL` в `.env` (или из параметра `-Domain`)
 3. Остановит предыдущий экземпляр сервера и ngrok (если были запущены)
 4. Запустит ngrok на порт 8000 с постоянным доменом (`ngrok http 8000 --url=<домен>`)
-5. Получит публичный URL из локального API ngrok (`http://127.0.0.1:4040/api/tunnels`) и проверит, что он совпадает с `NGROK_DOMAIN`
+5. Получит публичный URL из локального API ngrok (`http://127.0.0.1:4040/api/tunnels`) и проверит, что он совпадает с доменом из `PUBLIC_BASE_URL`
 6. Обновит `PUBLIC_BASE_URL` в `.env` этим URL
 7. Запустит `mcp_server.py` на `127.0.0.1:8000` и дождётся ответа `/health`
 
@@ -117,7 +116,7 @@ python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1
 
 Или в браузере/терминале:
 - `http://127.0.0.1:8000/health`
-- `https://your-name.ngrok-free.app/health` (ваш домен из `NGROK_DOMAIN`)
+- `https://your-name.ngrok-free.app/health` (ваш домен из `PUBLIC_BASE_URL`)
 
 Ожидаемый ответ:
 
@@ -151,8 +150,7 @@ mcp/
 | Переменная | Описание | Пример |
 |---|---|---|
 | `GITHUB_TOKEN` | GitHub Personal Access Token | `github_pat_11BC...` |
-| `NGROK_DOMAIN` | Постоянный домен ngrok (без `https://`) | `your-name.ngrok-free.app` |
-| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (для OAuth и transport security). `start_server.ps1` обновляет его автоматически | `https://your-name.ngrok-free.app` |
+| `PUBLIC_BASE_URL` | Публичный базовый URL сервера (домен ngrok, OAuth и transport security). Из него скрипт берёт домен для ngrok и обновляет его автоматически | `https://your-name.ngrok-free.app` |
 
 ## Безопасность
 

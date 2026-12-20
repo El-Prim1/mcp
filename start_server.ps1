@@ -30,10 +30,10 @@ if (-not $ngrok) {
     throw "ngrok.exe not found. Install ngrok from Microsoft Store or https://ngrok.com/download, then run: ngrok config add-authtoken <TOKEN>"
 }
 
-# 1) Static domain: -Domain parameter, PUBLIC_BASE_URL env var, or PUBLIC_BASE_URL in .env
-if (-not $Domain) { $Domain = $env:PUBLIC_BASE_URL }
+# 1) Static domain: -Domain parameter, NGROK_DOMAIN env var, or NGROK_DOMAIN in .env
+if (-not $Domain) { $Domain = $env:NGROK_DOMAIN }
 if (-not $Domain -and (Test-Path $envFile)) {
-    $line = Get-Content $envFile | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' } | Select-Object -Last 1
+    $line = Get-Content $envFile | Where-Object { $_ -match '^\s*NGROK_DOMAIN\s*=' } | Select-Object -Last 1
     if ($line) { $Domain = ($line -split '=', 2)[1] }
 }
 if ($Domain) {
@@ -42,7 +42,7 @@ if ($Domain) {
     $Domain = $Domain -replace '/.*$', ''
 }
 if (-not $Domain) {
-    throw "Static ngrok domain is not set. Add PUBLIC_BASE_URL=your-name.ngrok-free.app to .env. Get a free static domain at https://dashboard.ngrok.com/domains"
+    throw "Static ngrok domain is not set. Add NGROK_DOMAIN=your-name.ngrok-free.app to .env. Get a free static domain at https://dashboard.ngrok.com/domains"
 }
 
 # 2) Stop old MCP server and old ngrok instances
@@ -91,7 +91,7 @@ if (-not $url) {
 
 $tunnelUri = [uri]$url
 if ($tunnelUri.Host -ne $Domain) {
-    throw "ngrok returned '$url', but the static domain is '$Domain'. Check PUBLIC_BASE_URL in .env."
+    throw "ngrok returned '$url', but the static domain is '$Domain'. Check NGROK_DOMAIN in .env."
 }
 $url = $tunnelUri.GetLeftPart([System.UriPartial]::Authority)
 
@@ -106,12 +106,19 @@ if (-not ($new | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' })) {
 }
 [System.IO.File]::WriteAllText($envFile, (($new -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
-# 6) Start the MCP server (with logs for diagnostics)
+# 6) Check that mcp_server.py contains the two-step log download fix.
+$serverFile = Join-Path $root "mcp_server.py"
+if (-not (Test-Path $serverFile)) { throw "mcp_server.py not found at $serverFile" }
+if (-not (Select-String -Path $serverFile -Pattern "_NoRedirect" -SimpleMatch -Quiet)) {
+    throw "mcp_server.py is outdated (no two-step job log download). Run 'git pull' to get commit ce631e7 or newer, then start again."
+}
+
+# 7) Start the MCP server (with logs for diagnostics)
 $outLog = Join-Path $toolsDir "server.out.log"
 $errLog = Join-Path $toolsDir "server.err.log"
 Start-Process -FilePath $py -ArgumentList "mcp_server.py" -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 
-# 7) Wait for the local health endpoint to return 200
+# 8) Wait for the local health endpoint to return 200
 $ok = $false
 for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Seconds 1

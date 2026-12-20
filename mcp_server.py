@@ -753,7 +753,9 @@ def get_workflow_job_logs(
         gh = get_github()
         repo = gh.get_repo(repo_name)
         job = repo.get_workflow_job(job_id)
-        logs_url = job.logs_url()
+        # job.logs_url() в PyGithub сам идёт по редиректу и возвращает уже URL Azure Blob
+        # (с подписью SAS). Нам нужен URL API GitHub: токен отправляем только туда.
+        logs_url = f"{job.url}/logs"
 
         token = os.getenv("GITHUB_TOKEN") or GITHUB_TOKEN
         if not token or _token_is_placeholder(token):

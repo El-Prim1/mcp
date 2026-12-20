@@ -93,7 +93,7 @@ $tunnelUri = [uri]$url
 if ($tunnelUri.Host -ne $Domain) {
     throw "ngrok returned '$url', but the static domain is '$Domain'. Check NGROK_DOMAIN in .env."
 }
-$url = $tunnelUri.GetLeftPart([System.UriPartial]::Authority)
+$url = $tunnelUri.GetLeftPart([System.UriPart]::Authority)
 
 # 5) Update PUBLIC_BASE_URL in .env
 if (-not (Test-Path $envFile)) { Set-Content -Path $envFile -Value "" }
@@ -106,11 +106,11 @@ if (-not ($new | Where-Object { $_ -match '^\s*PUBLIC_BASE_URL\s*=' })) {
 }
 [System.IO.File]::WriteAllText($envFile, (($new -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
-# 6) Check that mcp_server.py contains the two-step log download fix.
+# 6) Check that mcp_server.py contains the job logs fix.
 $serverFile = Join-Path $root "mcp_server.py"
 if (-not (Test-Path $serverFile)) { throw "mcp_server.py not found at $serverFile" }
-if (-not (Select-String -Path $serverFile -Pattern "_NoRedirect" -SimpleMatch -Quiet)) {
-    throw "mcp_server.py is outdated (no two-step job log download). Run 'git pull' to get commit ce631e7 or newer, then start again."
+if (-not (Select-String -Path $serverFile -Pattern "job.url}/logs" -SimpleMatch -Quiet)) {
+    throw "mcp_server.py is outdated (job logs fix missing). Run 'git pull' to get commit a57087c or newer, then start again."
 }
 
 # 7) Start the MCP server (with logs for diagnostics)

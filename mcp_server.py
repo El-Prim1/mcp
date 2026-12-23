@@ -1,3 +1,5 @@
+import base64
+import binascii
 import gzip
 import json
 import os
@@ -6,12 +8,14 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
-from pydantic import AnyHttpUrl, AnyUrl
+from pydantic import AnyHttpUrl, AnyUrl, BaseModel
 
 from github import Github, GithubException, Auth
+from github.InputGitTreeElement import InputGitTreeElement
 from mcp.server.mcpserver import MCPServer
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.auth.provider import (
@@ -545,6 +549,153 @@ def write_file(
             raise gh_err
     except Exception as err:
         return format_error(f"записи файла '{file_path}'", err)
+
+
+# Ограничения commit_files (защита от чрезмерно больших запросов).
+_MAX_COMMIT_FILES = 200
+_MAX_COMMIT_FILE_BYTES = 10 * 1024 * 1024
+
+
+class FileEntry(BaseModel):
+    """Файл для одного коммита в commit_files."""
+
+    path: str
+    content: str
+    encoding: Literal["utf-8", "base64"] = "utf-8"
+
+
+def _normalize_repo_path(path: str) -> str:
+    """Нормализует путь в репозитории и отклоняет небезопасные значения."""
+    p = (path or "").strip()
+    while p.startswith("./"):
+        p = p[2:]
+    if not p:
+        raise ValueError("пустой путь")
+    if "\\" in p or p.startswith("/") or "\x00" in p:
+        raise ValueError("путь должен быть относительным и использовать '/'")
+    parts = p.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("недопустимый путь (пустые сегменты, '.' или '..')")
+    return p
+
+
+@mcp.tool()
+def commit_files(
+    repo_name: str,
+    branch: str,
+    message: str,
+    files: list[FileEntry],
+) -> str:
+    """Создаёт один коммит с несколькими файлами в существующей ветке через Git Data API.
+
+    Каждый файл — объект {path, content, encoding?}. encoding: "utf-8" (по умолчанию)
+    для текста или "base64" для бинарных файлов. Существующие файлы перезаписываются,
+    остальные файлы ветки не изменяются. Ветка должна существовать.
+    """
+    try:
+        # --- Валидация входных данных до любых обращений к GitHub API ---
+        message_clean = message.strip() if message else ""
+        if not message_clean:
+            return "Ошибка: сообщение коммита (message) не может быть пустым."
+
+        branch_name = (branch or "").strip()
+        if branch_name.startswith("refs/heads/"):
+            branch_name = branch_name[len("refs/heads/"):]
+        if not branch_name:
+            return "Ошибка: имя ветки (branch) не может быть пустым."
+
+        if not files:
+            return "Ошибка: список файлов (files) не может быть пустым."
+        if len(files) > _MAX_COMMIT_FILES:
+            return (
+                f"Ошибка: слишком много файлов ({len(files)}), "
+                f"максимум {_MAX_COMMIT_FILES} за один коммит."
+            )
+
+        prepared: list[tuple[str, str, str]] = []
+        seen_paths: set[str] = set()
+        for entry in files:
+            try:
+                path = _normalize_repo_path(entry.path)
+            except ValueError as err:
+                return f"Ошибка: некорректный путь '{entry.path}': {err}."
+            if path in seen_paths:
+                return f"Ошибка: путь '{path}' указан в files несколько раз."
+            seen_paths.add(path)
+
+            if entry.encoding == "base64":
+                b64 = "".join(entry.content.split())
+                try:
+                    raw = base64.b64decode(b64, validate=True)
+                except (ValueError, binascii.Error):
+                    return (
+                        f"Ошибка: файл '{path}' содержит некорректные base64-данные "
+                        "(encoding='base64')."
+                    )
+                if len(raw) > _MAX_COMMIT_FILE_BYTES:
+                    return (
+                        f"Ошибка: файл '{path}' слишком большой "
+                        f"({len(raw)} байт), максимум {_MAX_COMMIT_FILE_BYTES}."
+                    )
+                prepared.append((path, b64, "base64"))
+            else:
+                size = len(entry.content.encode("utf-8"))
+                if size > _MAX_COMMIT_FILE_BYTES:
+                    return (
+                        f"Ошибка: файл '{path}' слишком большой "
+                        f"({size} байт), максимум {_MAX_COMMIT_FILE_BYTES}."
+                    )
+                prepared.append((path, entry.content, "utf-8"))
+
+        # --- Git Data API: bloбы -> дерево -> коммит -> сдвиг ветки ---
+        gh = get_github()
+        repo = gh.get_repo(repo_name)
+
+        try:
+            ref = repo.get_git_ref(f"heads/{branch_name}")
+        except GithubException as gh_err:
+            if gh_err.status == 404:
+                return (
+                    f"Ошибка: ветка '{branch_name}' не найдена в репозитории '{repo_name}'. "
+                    "Создайте её через create_branch и повторите."
+                )
+            raise
+
+        parent = repo.get_git_commit(ref.object.sha)
+        base_tree = repo.get_git_tree(parent.tree.sha)
+
+        elements = []
+        for path, content_value, encoding in prepared:
+            blob = repo.create_git_blob(content_value, encoding)
+            elements.append(
+                InputGitTreeElement(path=path, mode="100644", type="blob", sha=blob.sha)
+            )
+
+        new_tree = repo.create_git_tree(elements, base_tree=base_tree)
+        new_commit = repo.create_git_commit(
+            message=message_clean,
+            tree=new_tree,
+            parents=[parent],
+        )
+        try:
+            repo.get_git_ref(f"heads/{branch_name}").edit(new_commit.sha)
+        except GithubException as gh_err:
+            if gh_err.status in (409, 422):
+                return (
+                    f"Ошибка: не удалось обновить ветку '{branch_name}' — вероятно, "
+                    "она изменилась во время коммита. Повторите вызов."
+                )
+            raise
+
+        file_lines = "\n".join(f"- {path}" for path, _, _ in prepared)
+        return (
+            f"Коммит {new_commit.sha[:12]} создан в ветке '{branch_name}' "
+            f"(файлов: {len(prepared)}).\n"
+            f"{file_lines}\n"
+            f"Ссылка: {repo.html_url}/commit/{new_commit.sha}"
+        )
+    except Exception as err:
+        return format_error(f"коммита файлов в ветку '{branch}'", err)
 
 
 @mcp.tool()
